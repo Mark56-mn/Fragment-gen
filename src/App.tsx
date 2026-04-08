@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Film, Clapperboard, Sparkles, Loader2, Video, Image as ImageIcon, Music, Copy, Check, Play } from 'lucide-react';
+import React, { useState, useEffect, useRef } from 'react';
+import { Film, Clapperboard, Sparkles, Loader2, Video, Image as ImageIcon, Music, Copy, Check, Play, MessageSquare, Settings, Send } from 'lucide-react';
 import { cn } from './lib/utils';
 
 const STYLES = [
@@ -16,12 +16,45 @@ export default function App() {
   const [result, setResult] = useState('');
   const [error, setError] = useState('');
   const [isCopied, setIsCopied] = useState(false);
-  const [activeTab, setActiveTab] = useState<'script' | 'assets'>('script');
+  const [activeTab, setActiveTab] = useState<'script' | 'assets' | 'chat' | 'settings'>('script');
+
+  // Settings State (Persisted to localStorage)
+  const [settings, setSettings] = useState(() => {
+    const saved = localStorage.getItem('amola_settings');
+    return saved ? JSON.parse(saved) : {
+      imageModel: 'black-forest-labs/FLUX.1-schnell',
+      videoModel: 'cerspense/zeroscope_v2_576w',
+      audioModel: 'elevenlabs',
+      chatProvider: 'gemini',
+      chatModel: 'gemini-2.5-flash',
+      hfKey: '',
+      elevenLabsKey: '',
+      poeKey: ''
+    };
+  });
+
+  useEffect(() => {
+    localStorage.setItem('amola_settings', JSON.stringify(settings));
+  }, [settings]);
 
   // Asset Generation States
   const [assetPrompts, setAssetPrompts] = useState({ image: '', video: '', audio: '' });
   const [isGeneratingAsset, setIsGeneratingAsset] = useState({ image: false, video: false, audio: false });
   const [assetResults, setAssetResults] = useState({ image: '', video: '', audio: '' });
+
+  // Chat States
+  const [chatMessages, setChatMessages] = useState<{role: string, content: string}[]>([
+    { role: 'assistant', content: 'Hello! I am your AI Director assistant. How can I help you with your movie today?' }
+  ]);
+  const [chatInput, setChatInput] = useState('');
+  const [isChatting, setIsChatting] = useState(false);
+  const chatEndRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (activeTab === 'chat') {
+      chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    }
+  }, [chatMessages, activeTab]);
 
   const handleCopy = async () => {
     if (!result) return;
@@ -34,62 +67,86 @@ export default function App() {
     }
   };
 
+  const handleImproveScript = async () => {
+    if (!script.trim()) return;
+    setIsProcessing(true);
+    setError('');
+    setResult('');
+    try {
+      const response = await fetch('/api/improve-script', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          script,
+          style: STYLES.find(s => s.id === selectedStyle)?.name || selectedStyle,
+        }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || 'Failed to process script');
+      setResult(data.result);
+      setActiveTab('script');
+    } catch (err: any) {
+      setError(err.message);
+    } finally {
+      setIsProcessing(false);
+    }
+  };
+
   const handleGenerateAsset = async (type: 'image' | 'video' | 'audio') => {
     if (!assetPrompts[type].trim()) return;
-    
     setIsGeneratingAsset(prev => ({ ...prev, [type]: true }));
     
     try {
       const response = await fetch(`/api/generate-${type}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ prompt: assetPrompts[type] }),
+        body: JSON.stringify({ 
+          prompt: assetPrompts[type],
+          model: settings[`${type}Model`],
+          hfKey: settings.hfKey,
+          elevenLabsKey: settings.elevenLabsKey
+        }),
       });
       
       const data = await response.json();
-      
-      if (!response.ok) {
-        throw new Error(data.error || `Failed to generate ${type}`);
-      }
-      
+      if (!response.ok) throw new Error(data.error || `Failed to generate ${type}`);
       setAssetResults(prev => ({ ...prev, [type]: data.result }));
     } catch (err: any) {
-      alert(err.message); // Simple alert for prototype
+      alert(`Error: ${err.message}\n\nTip: If using Hugging Face, the free tier might fail if the model is too large or loading. Check your API keys in Settings.`);
     } finally {
       setIsGeneratingAsset(prev => ({ ...prev, [type]: false }));
     }
   };
 
-  const handleImproveScript = async () => {
-    if (!script.trim()) return;
+  const handleSendMessage = async () => {
+    if (!chatInput.trim() || isChatting) return;
     
-    setIsProcessing(true);
-    setError('');
-    setResult('');
+    const newMessages = [...chatMessages, { role: 'user', content: chatInput }];
+    setChatMessages(newMessages);
+    setChatInput('');
+    setIsChatting(true);
 
     try {
-      const response = await fetch('/api/improve-script', {
+      const response = await fetch('/api/chat', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          script,
-          style: STYLES.find(s => s.id === selectedStyle)?.name || selectedStyle,
+          messages: newMessages,
+          provider: settings.chatProvider,
+          model: settings.chatModel,
+          hfKey: settings.hfKey,
+          poeKey: settings.poeKey
         }),
       });
-
+      
       const data = await response.json();
-
-      if (!response.ok) {
-        throw new Error(data.error || 'Failed to process script');
-      }
-
-      setResult(data.result);
+      if (!response.ok) throw new Error(data.error || 'Failed to send message');
+      
+      setChatMessages([...newMessages, { role: 'assistant', content: data.result }]);
     } catch (err: any) {
-      setError(err.message);
+      setChatMessages([...newMessages, { role: 'assistant', content: `Error: ${err.message}` }]);
     } finally {
-      setIsProcessing(false);
+      setIsChatting(false);
     }
   };
 
@@ -105,18 +162,18 @@ export default function App() {
             <h1 className="text-xl font-bold tracking-tight">Amola<span className="text-indigo-400">.ai</span></h1>
           </div>
           <div className="flex items-center gap-4 text-sm text-neutral-400">
-            <span className="flex items-center gap-1"><Video className="w-4 h-4" /> Video</span>
-            <span className="flex items-center gap-1"><ImageIcon className="w-4 h-4" /> Image</span>
-            <span className="flex items-center gap-1"><Music className="w-4 h-4" /> Audio</span>
+            <button onClick={() => setActiveTab('settings')} className="hover:text-white transition-colors flex items-center gap-1">
+              <Settings className="w-4 h-4" /> Settings
+            </button>
           </div>
         </div>
       </header>
 
       <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
           
           {/* Left Column: Input */}
-          <div className="space-y-6">
+          <div className="lg:col-span-5 space-y-6">
             <div>
               <h2 className="text-2xl font-semibold mb-2">Create a New Project</h2>
               <p className="text-neutral-400 text-sm">Enter your basic idea or script, and Amola will break it down into a production-ready storyboard.</p>
@@ -181,41 +238,55 @@ export default function App() {
             )}
           </div>
 
-          {/* Right Column: Output */}
-          <div className="bg-neutral-900 border border-neutral-800 rounded-2xl p-6 flex flex-col h-[calc(100vh-8rem)] sticky top-24">
-            <div className="flex items-center justify-between mb-4 border-b border-neutral-800 pb-4">
-              <div className="flex gap-4">
+          {/* Right Column: Output & Tools */}
+          <div className="lg:col-span-7 bg-neutral-900 border border-neutral-800 rounded-2xl p-6 flex flex-col h-[calc(100vh-8rem)] sticky top-24">
+            
+            {/* Tabs */}
+            <div className="flex items-center justify-between mb-4 border-b border-neutral-800 pb-4 overflow-x-auto custom-scrollbar">
+              <div className="flex gap-6 min-w-max">
                 <button 
                   onClick={() => setActiveTab('script')}
-                  className={cn("text-lg font-medium flex items-center gap-2 transition-colors", activeTab === 'script' ? "text-indigo-400" : "text-neutral-500 hover:text-neutral-300")}
+                  className={cn("text-base font-medium flex items-center gap-2 transition-colors", activeTab === 'script' ? "text-indigo-400" : "text-neutral-500 hover:text-neutral-300")}
                 >
-                  <Clapperboard className="w-5 h-5" />
-                  Storyboard
+                  <Clapperboard className="w-4 h-4" /> Storyboard
                 </button>
                 <button 
                   onClick={() => setActiveTab('assets')}
-                  className={cn("text-lg font-medium flex items-center gap-2 transition-colors", activeTab === 'assets' ? "text-indigo-400" : "text-neutral-500 hover:text-neutral-300")}
+                  className={cn("text-base font-medium flex items-center gap-2 transition-colors", activeTab === 'assets' ? "text-indigo-400" : "text-neutral-500 hover:text-neutral-300")}
                 >
-                  <Sparkles className="w-5 h-5" />
-                  Asset Studio
+                  <Sparkles className="w-4 h-4" /> Asset Studio
+                </button>
+                <button 
+                  onClick={() => setActiveTab('chat')}
+                  className={cn("text-base font-medium flex items-center gap-2 transition-colors", activeTab === 'chat' ? "text-indigo-400" : "text-neutral-500 hover:text-neutral-300")}
+                >
+                  <MessageSquare className="w-4 h-4" /> Chat Room
+                </button>
+                <button 
+                  onClick={() => setActiveTab('settings')}
+                  className={cn("text-base font-medium flex items-center gap-2 transition-colors", activeTab === 'settings' ? "text-indigo-400" : "text-neutral-500 hover:text-neutral-300")}
+                >
+                  <Settings className="w-4 h-4" /> Settings
                 </button>
               </div>
               {activeTab === 'script' && result && (
                 <button
                   onClick={handleCopy}
-                  className="flex items-center gap-2 px-3 py-1.5 text-sm font-medium text-neutral-300 bg-neutral-800 hover:bg-neutral-700 rounded-lg transition-colors"
+                  className="flex items-center gap-2 px-3 py-1.5 text-sm font-medium text-neutral-300 bg-neutral-800 hover:bg-neutral-700 rounded-lg transition-colors ml-4 shrink-0"
                 >
                   {isCopied ? <Check className="w-4 h-4 text-green-400" /> : <Copy className="w-4 h-4" />}
-                  {isCopied ? 'Copied!' : 'Copy Script'}
+                  {isCopied ? 'Copied!' : 'Copy'}
                 </button>
               )}
             </div>
             
+            {/* Tab Content */}
             <div className="flex-1 overflow-y-auto pr-2 custom-scrollbar">
-              {activeTab === 'script' ? (
+              
+              {/* STORYBOARD TAB */}
+              {activeTab === 'script' && (
                 result ? (
                   <div className="prose prose-invert prose-indigo max-w-none">
-                    {/* Simple markdown rendering for the prototype */}
                     {result.split('\n').map((line, i) => {
                       if (line.startsWith('##')) return <h2 key={i} className="text-xl font-bold mt-6 mb-3 text-indigo-300">{line.replace('##', '')}</h2>;
                       if (line.startsWith('#')) return <h1 key={i} className="text-2xl font-bold mt-8 mb-4">{line.replace('#', '')}</h1>;
@@ -227,16 +298,20 @@ export default function App() {
                 ) : (
                   <div className="h-full flex flex-col items-center justify-center text-neutral-600 space-y-4">
                     <Film className="w-12 h-12 opacity-20" />
-                    <p className="text-center max-w-sm">
-                      Your AI-enhanced, scene-by-scene script breakdown will appear here.
-                    </p>
+                    <p className="text-center max-w-sm">Your AI-enhanced, scene-by-scene script breakdown will appear here.</p>
                   </div>
                 )
-              ) : (
+              )}
+
+              {/* ASSET STUDIO TAB */}
+              {activeTab === 'assets' && (
                 <div className="space-y-8 pb-8">
                   {/* Image Generation */}
                   <div className="space-y-4">
-                    <h3 className="text-lg font-medium flex items-center gap-2 text-neutral-200"><ImageIcon className="w-5 h-5 text-indigo-400" /> Image Generation</h3>
+                    <div className="flex justify-between items-center">
+                      <h3 className="text-lg font-medium flex items-center gap-2 text-neutral-200"><ImageIcon className="w-5 h-5 text-indigo-400" /> Image Generation</h3>
+                      <span className="text-xs text-neutral-500 bg-neutral-800 px-2 py-1 rounded">{settings.imageModel}</span>
+                    </div>
                     <textarea 
                       value={assetPrompts.image}
                       onChange={e => setAssetPrompts(prev => ({...prev, image: e.target.value}))}
@@ -264,7 +339,10 @@ export default function App() {
 
                   {/* Video Generation */}
                   <div className="space-y-4">
-                    <h3 className="text-lg font-medium flex items-center gap-2 text-neutral-200"><Video className="w-5 h-5 text-indigo-400" /> Video Generation</h3>
+                    <div className="flex justify-between items-center">
+                      <h3 className="text-lg font-medium flex items-center gap-2 text-neutral-200"><Video className="w-5 h-5 text-indigo-400" /> Video Generation</h3>
+                      <span className="text-xs text-neutral-500 bg-neutral-800 px-2 py-1 rounded">{settings.videoModel}</span>
+                    </div>
                     <textarea 
                       value={assetPrompts.video}
                       onChange={e => setAssetPrompts(prev => ({...prev, video: e.target.value}))}
@@ -292,7 +370,10 @@ export default function App() {
 
                   {/* Audio Generation */}
                   <div className="space-y-4">
-                    <h3 className="text-lg font-medium flex items-center gap-2 text-neutral-200"><Music className="w-5 h-5 text-indigo-400" /> Audio / Voiceover</h3>
+                    <div className="flex justify-between items-center">
+                      <h3 className="text-lg font-medium flex items-center gap-2 text-neutral-200"><Music className="w-5 h-5 text-indigo-400" /> Audio / Voiceover</h3>
+                      <span className="text-xs text-neutral-500 bg-neutral-800 px-2 py-1 rounded">{settings.audioModel}</span>
+                    </div>
                     <textarea 
                       value={assetPrompts.audio}
                       onChange={e => setAssetPrompts(prev => ({...prev, audio: e.target.value}))}
@@ -319,6 +400,109 @@ export default function App() {
                   </div>
                 </div>
               )}
+
+              {/* CHAT ROOM TAB */}
+              {activeTab === 'chat' && (
+                <div className="flex flex-col h-full">
+                  <div className="flex-1 overflow-y-auto space-y-4 pb-4 custom-scrollbar">
+                    {chatMessages.map((msg, i) => (
+                      <div key={i} className={cn("flex", msg.role === 'user' ? "justify-end" : "justify-start")}>
+                        <div className={cn("max-w-[80%] rounded-2xl px-4 py-3 text-sm", 
+                          msg.role === 'user' ? "bg-indigo-600 text-white" : "bg-neutral-800 text-neutral-200"
+                        )}>
+                          {msg.content}
+                        </div>
+                      </div>
+                    ))}
+                    {isChatting && (
+                      <div className="flex justify-start">
+                        <div className="bg-neutral-800 text-neutral-400 rounded-2xl px-4 py-3 text-sm flex items-center gap-2">
+                          <Loader2 className="w-4 h-4 animate-spin" /> Thinking...
+                        </div>
+                      </div>
+                    )}
+                    <div ref={chatEndRef} />
+                  </div>
+                  <div className="pt-4 border-t border-neutral-800 mt-auto flex gap-2">
+                    <input 
+                      type="text"
+                      value={chatInput}
+                      onChange={e => setChatInput(e.target.value)}
+                      onKeyDown={e => e.key === 'Enter' && handleSendMessage()}
+                      placeholder={`Message ${settings.chatProvider}...`}
+                      className="flex-1 bg-neutral-950 border border-neutral-800 rounded-xl px-4 py-3 text-sm focus:ring-1 focus:ring-indigo-500 outline-none"
+                    />
+                    <button 
+                      onClick={handleSendMessage}
+                      disabled={!chatInput.trim() || isChatting}
+                      className="bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white p-3 rounded-xl transition-colors"
+                    >
+                      <Send className="w-5 h-5" />
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* SETTINGS TAB */}
+              {activeTab === 'settings' && (
+                <div className="space-y-8 pb-8">
+                  <div>
+                    <h3 className="text-lg font-medium text-neutral-200 mb-4 border-b border-neutral-800 pb-2">AI Models</h3>
+                    <div className="space-y-4">
+                      <div>
+                        <label className="block text-sm text-neutral-400 mb-1">Image Generation Model (Hugging Face)</label>
+                        <input type="text" value={settings.imageModel} onChange={e => setSettings({...settings, imageModel: e.target.value})} className="w-full bg-neutral-950 border border-neutral-800 rounded-lg p-2 text-sm" />
+                      </div>
+                      <div>
+                        <label className="block text-sm text-neutral-400 mb-1">Video Generation Model (Hugging Face)</label>
+                        <input type="text" value={settings.videoModel} onChange={e => setSettings({...settings, videoModel: e.target.value})} className="w-full bg-neutral-950 border border-neutral-800 rounded-lg p-2 text-sm" />
+                      </div>
+                      <div>
+                        <label className="block text-sm text-neutral-400 mb-1">Audio Generation Provider/Model</label>
+                        <select value={settings.audioModel} onChange={e => setSettings({...settings, audioModel: e.target.value})} className="w-full bg-neutral-950 border border-neutral-800 rounded-lg p-2 text-sm">
+                          <option value="elevenlabs">ElevenLabs (Cinematic Voices)</option>
+                          <option value="espnet/kan-bayashi_ljspeech_vits">Hugging Face (espnet/kan-bayashi_ljspeech_vits)</option>
+                          <option value="suno/bark-small">Hugging Face (suno/bark-small)</option>
+                        </select>
+                      </div>
+                      <div className="grid grid-cols-2 gap-4">
+                        <div>
+                          <label className="block text-sm text-neutral-400 mb-1">Chat Provider</label>
+                          <select value={settings.chatProvider} onChange={e => setSettings({...settings, chatProvider: e.target.value})} className="w-full bg-neutral-950 border border-neutral-800 rounded-lg p-2 text-sm">
+                            <option value="gemini">Google Gemini</option>
+                            <option value="huggingface">Hugging Face</option>
+                            <option value="poe">Poe API</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block text-sm text-neutral-400 mb-1">Chat Model Name</label>
+                          <input type="text" value={settings.chatModel} onChange={e => setSettings({...settings, chatModel: e.target.value})} className="w-full bg-neutral-950 border border-neutral-800 rounded-lg p-2 text-sm" />
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div>
+                    <h3 className="text-lg font-medium text-neutral-200 mb-4 border-b border-neutral-800 pb-2">API Keys (Local Override)</h3>
+                    <p className="text-xs text-neutral-500 mb-4">Keys entered here are saved in your browser. Leave blank to use the server's default keys from the Secrets panel.</p>
+                    <div className="space-y-4">
+                      <div>
+                        <label className="block text-sm text-neutral-400 mb-1">Hugging Face Access Token</label>
+                        <input type="password" placeholder="hf_..." value={settings.hfKey} onChange={e => setSettings({...settings, hfKey: e.target.value})} className="w-full bg-neutral-950 border border-neutral-800 rounded-lg p-2 text-sm" />
+                      </div>
+                      <div>
+                        <label className="block text-sm text-neutral-400 mb-1">ElevenLabs API Key</label>
+                        <input type="password" placeholder="sk_..." value={settings.elevenLabsKey} onChange={e => setSettings({...settings, elevenLabsKey: e.target.value})} className="w-full bg-neutral-950 border border-neutral-800 rounded-lg p-2 text-sm" />
+                      </div>
+                      <div>
+                        <label className="block text-sm text-neutral-400 mb-1">Poe API Key</label>
+                        <input type="password" placeholder="poe_..." value={settings.poeKey} onChange={e => setSettings({...settings, poeKey: e.target.value})} className="w-full bg-neutral-950 border border-neutral-800 rounded-lg p-2 text-sm" />
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+
             </div>
           </div>
 
