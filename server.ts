@@ -186,7 +186,9 @@ Format the output clearly using Markdown.`;
       const lastMessage = messages[messages.length - 1].content;
 
       if (provider === 'gemini') {
-        const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
+        const apiKey = process.env.GEMINI_API_KEYS || process.env.GEMINI_API_KEY;
+        if (!apiKey) throw new Error("Gemini API Key is missing. Please check your Secrets panel.");
+        const ai = new GoogleGenAI({ apiKey: apiKey });
         const prompt = messages.map((m: any) => `${m.role}: ${m.content}`).join('\n');
         const response = await ai.models.generateContent({
           model: model || 'gemini-2.5-flash',
